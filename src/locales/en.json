@@ -25,6 +25,7 @@
   "private": "My agents only",
   "automatic": "Let agents set my status",
   "whenEmpty": "Only when it’s empty",
+  "saveAudienceBeforeAutomatic": "Save your audience changes before turning this on.",
   "audience": "Audience and models",
   "audienceHint": "Only selected destinations in verified private chats can use your note.",
   "chatZone": "Chat time zone: {{zone}}",

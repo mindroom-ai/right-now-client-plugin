@@ -30,19 +30,23 @@ import plugin from './plugin';
 import { DecorateReply } from './receipt';
 import { POLL_MS, type StatusState } from './status';
 
-function emitGuestInvite() {
+function emitRoomState(type: string, content: Record<string, unknown>, stateKey = '') {
   client.emit(
     RoomStateEvent.Events,
     new MatrixEvent({
-      type: 'm.room.member',
+      type,
       room_id: roomId,
       sender: userId,
-      state_key: '@guest:example.org',
-      content: { membership: 'invite' },
+      state_key: stateKey,
+      content,
     }),
     new RoomState(roomId),
     null
   );
+}
+
+function emitGuestInvite() {
+  emitRoomState('m.room.member', { membership: 'invite' }, '@guest:example.org');
 }
 
 describe('private reply decorations on the real plugin surface', () => {
@@ -554,7 +558,50 @@ it('a kept row dismisses its editor when Activity disconnects it, without reopen
   expect(screen.getByDisplayValue('Draft in a folded pane')).toBeTruthy();
 });
 
-it.each(['invite', 'presentation denial'])(
+it('keeps an open receipt draft and its save alive during ordinary room state updates', async () => {
+  const stored = savedReply();
+  let pending: RequestInit | undefined;
+  let finish: ((reply: Response) => void) | undefined;
+  transport.send.mockImplementation(async (path: string, init: RequestInit) => {
+    if (path.endsWith('/state')) return Response.json(stored);
+    if (path.endsWith('/presentation'))
+      return Response.json({ text: null, showReceipt: true, effectiveEventId: eventId });
+    pending = init;
+    return new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+  });
+  await render(
+    <>
+      <section aria-label="Originating reply">{row()}</section>
+      {menu()}
+    </>
+  );
+  const reply = within(screen.getByRole('region', { name: 'Originating reply' }));
+  fireEvent.click(await reply.findByRole('button', { name: 'Edit' }));
+  const input = await screen.findByRole('textbox');
+  fireEvent.change(input, { target: { value: 'A new note' } });
+  act(() => emitRoomState('io.mindroom.active_runs', { runs: [] }));
+  expect(screen.getByDisplayValue('A new note')).toBe(input);
+  fireEvent.click(screen.getByRole('button', { name: 'Save status' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  act(() => emitRoomState('io.mindroom.active_runs', { runs: [] }));
+  expect(pending?.signal?.aborted).toBe(false);
+  await act(async () =>
+    finish?.(
+      Response.json({
+        ...stored,
+        revision: 5,
+        receipt: undefined,
+        status: { ...stored.status!, text: 'A new note' },
+      })
+    )
+  );
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('A new note')).toBeTruthy();
+});
+
+it.each(['invite', 'unknown router', 'presentation denial'])(
   '%s withdraws an open receipt and revalidation never reopens its draft',
   async (reason) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -564,7 +611,7 @@ it.each(['invite', 'presentation denial'])(
       transport.send.mockImplementation(async (path: string) =>
         Response.json(
           path.endsWith('/state')
-            ? reason === 'invite' && !eligible
+            ? reason !== 'presentation denial' && !eligible
               ? { ...stored, receipt: undefined }
               : stored
             : eligible
@@ -578,9 +625,10 @@ it.each(['invite', 'presentation denial'])(
         target: { value: 'Draft excluded from this room' },
       });
       eligible = false;
-      if (reason === 'invite') {
+      if (reason !== 'presentation denial') {
         await act(async () => {
-          emitGuestInvite();
+          if (reason === 'invite') emitGuestInvite();
+          else emitRoomState('io.mindroom.router', {});
         });
       } else {
         await act(async () => {

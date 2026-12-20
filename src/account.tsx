@@ -53,6 +53,19 @@ type LiveAccount = {
 const accounts = createValueStore<LiveAccount>();
 const noStatus = () => UNVERIFIED;
 const noSubscription = () => () => undefined;
+// The server's room privacy inputs and Chat's room authority and encryption inputs.
+const presentationStateEvents = new Set([
+  'm.room.create',
+  'm.room.member',
+  'm.room.join_rules',
+  'm.room.history_visibility',
+  'm.room.guest_access',
+  'm.room.third_party_invite',
+  'm.room.power_levels',
+  'm.room.encryption',
+  'io.mindroom.router',
+  'io.mindroom.accounts',
+]);
 
 export function useAccountStatus() {
   const client = useMatrixClient();
@@ -110,6 +123,7 @@ export function AccountRuntime() {
       if (accounts.get() === mounted) accounts.set(undefined);
     };
     const onRoomState = (event: MatrixEvent) => {
+      if (!presentationStateEvents.has(event.getType())) return;
       const roomId = event.getRoomId();
       const state = controller.getSnapshot().state;
       if (
@@ -148,19 +162,21 @@ function Audience({
   state,
   busy,
   change,
+  choice,
+  setChoice,
+  changed,
 }: {
   state: StatusState;
   busy: boolean;
   change: (change: Change) => void;
+  choice: string[];
+  setChoice: (choice: string[]) => void;
+  changed: boolean;
 }) {
   const t = useStrings();
   const local = deviceZone();
   const zoneLabel = (zone: string) => `\u2068${zone}\u2069`;
-  const [selected, setSelected] = useState(state.audience);
   const prefix = useId();
-  const choice = state.available.filter(({ id }) => selected.includes(id)).map(({ id }) => id);
-  const unchanged =
-    choice.length === state.audience.length && choice.every((id) => state.audience.includes(id));
   return (
     <div className={styles.stack}>
       <p className={styles.meta}>{t('audienceHint')}</p>
@@ -169,13 +185,13 @@ function Audience({
         <label className={styles.switchRow} key={destination.id} htmlFor={`${prefix}-${index}`}>
           <Checkbox
             id={`${prefix}-${index}`}
-            checked={selected.includes(destination.id)}
+            checked={choice.includes(destination.id)}
             disabled={busy}
             onChange={(event) =>
-              setSelected(
+              setChoice(
                 event.currentTarget.checked
-                  ? [...selected, destination.id]
-                  : selected.filter((id) => id !== destination.id)
+                  ? [...choice, destination.id]
+                  : choice.filter((id) => id !== destination.id)
               )
             }
           />
@@ -188,7 +204,7 @@ function Audience({
           </span>
         </label>
       ))}
-      {!unchanged && (
+      {changed && (
         <Button
           size="sm"
           disabled={busy}
@@ -231,6 +247,17 @@ function Audience({
   );
 }
 
+// Reordering an unchanged server audience or catalog is not a new consent baseline.
+const audienceBasis = (state: StatusState) =>
+  JSON.stringify([
+    [...state.audience].sort(),
+    state.available
+      .map(({ id, recipientId, agentName, model, modelId, provider, endpointHost }) =>
+        JSON.stringify([id, recipientId, agentName, model, modelId, provider, endpointHost])
+      )
+      .sort(),
+  ]);
+
 export function AccountControls({ userId }: AccountMenuSlotProps) {
   const t = useStrings();
   const { account, view } = useAccountStatus();
@@ -238,6 +265,11 @@ export function AccountControls({ userId }: AccountMenuSlotProps) {
   const [editing, setEditing] = useState(false);
   const draft = editing ? activeDraft : undefined;
   const [audience, showAudience] = useState(false);
+  const [audienceDraft, setAudienceDraft] = useState<{
+    account: LiveAccount;
+    basis: string;
+    choice: string[];
+  }>();
   const [result, setResult] = useState<ChangeResult>();
   const focusTarget = useRef<HTMLButtonElement>(null);
   const restore = useRef(false);
@@ -253,6 +285,13 @@ export function AccountControls({ userId }: AccountMenuSlotProps) {
   const switchId = useId();
   const helpId = useId();
   const { state, busy } = view;
+  const basis = state ? audienceBasis(state) : '';
+  if (
+    audienceDraft &&
+    ((account && audienceDraft.account !== account) || (state && audienceDraft.basis !== basis))
+  ) {
+    setAudienceDraft(undefined);
+  }
   useLayoutEffect(() => {
     if (!restore.current) return;
     restore.current = false;
@@ -313,6 +352,14 @@ export function AccountControls({ userId }: AccountMenuSlotProps) {
     setEditing(true);
   };
   const now = controller.now();
+  const selected =
+    audienceDraft?.account === account && audienceDraft.basis === basis
+      ? audienceDraft.choice
+      : state.audience;
+  const choice = state.available.filter(({ id }) => selected.includes(id)).map(({ id }) => id);
+  const audienceChanged =
+    choice.length !== state.audience.length || !choice.every((id) => state.audience.includes(id));
+  const mayEnableAutomatic = state.audience.length > 0 && !audienceChanged;
 
   return (
     <div className={styles.stack} data-testid="right-now-account-controls">
@@ -342,16 +389,18 @@ export function AccountControls({ userId }: AccountMenuSlotProps) {
           <span id={switchId}>{t('automatic')}</span>
           <span id={helpId} className={styles.meta}>
             {t('whenEmpty')}
+            {!state.automatic && audienceChanged && <> {t('saveAudienceBeforeAutomatic')}</>}
           </span>
         </span>
         <Switch
           checked={state.automatic}
           aria-labelledby={switchId}
           aria-describedby={helpId}
-          disabled={busy || (!state.automatic && state.audience.length === 0)}
-          onChange={(automatic) =>
-            change({ action: 'configure', automatic, audience: state.audience })
-          }
+          disabled={busy || (!state.automatic && !mayEnableAutomatic)}
+          onChange={(automatic) => {
+            if (!automatic || mayEnableAutomatic)
+              change({ action: 'configure', automatic, audience: state.audience });
+          }}
         />
       </div>
       <Button
@@ -364,15 +413,12 @@ export function AccountControls({ userId }: AccountMenuSlotProps) {
       </Button>
       {audience && (
         <Audience
-          key={JSON.stringify([
-            account.origin,
-            account.userId,
-            account.device,
-            [...state.audience].sort(),
-          ])}
           state={state}
           busy={busy}
           change={change}
+          choice={choice}
+          setChoice={(next) => setAudienceDraft({ account, basis, choice: next })}
+          changed={audienceChanged}
         />
       )}
       <Feedback result={result} />

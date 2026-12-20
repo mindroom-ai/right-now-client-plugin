@@ -360,6 +360,72 @@ it('keeps unsubmitted audience edits when only the chat zone is saved', async ()
   }
 });
 
+it('allows disabling immediately but makes the user save a changed audience before reenabling', async () => {
+  const first = state().available[0]!;
+  const second = { ...first, id: 'other', agentName: 'Another guide' };
+  let saved: StatusState = {
+    ...state(),
+    automatic: true,
+    available: [first, second],
+    audience: ['choice', 'other'],
+  };
+  const writes: unknown[] = [];
+  transport.send.mockImplementation(async (path: string, init: RequestInit) => {
+    if (path.endsWith('/state')) return Response.json(saved);
+    const body = JSON.parse(String(init.body)) as { audience: string[]; automatic: boolean };
+    writes.push(body);
+    saved = {
+      ...saved,
+      revision: saved.revision + 1,
+      audience: body.audience,
+      automatic: body.automatic,
+    };
+    return Response.json(saved);
+  });
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  try {
+    await render(menu());
+    const automatic = () => screen.getByRole('switch', { name: 'Let agents set my status' });
+    const audience = () => screen.getByRole('button', { name: 'Audience and models' });
+    const other = () => screen.getByRole('checkbox', { name: /^Another guide/ });
+    await screen.findByRole('switch', { name: 'Let agents set my status' });
+    fireEvent.click(audience());
+    fireEvent.click(other());
+    fireEvent.click(automatic());
+    await waitFor(() => expect(automatic().getAttribute('aria-checked')).toBe('false'));
+    expect(writes).toEqual([
+      { action: 'configure', revision: 4, automatic: false, audience: ['choice', 'other'] },
+    ]);
+    fireEvent.click(automatic());
+    expect(writes).toHaveLength(1);
+    expect(automatic().hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText(/Save your audience changes before turning this on/)).toBeTruthy();
+
+    fireEvent.click(audience());
+    expect(screen.queryByRole('checkbox', { name: /^Another guide/ })).toBeNull();
+    online.mockReturnValue(false);
+    fireEvent(window, new Event('offline'));
+    expect(await screen.findByText('Status unverified')).toBeTruthy();
+    online.mockReturnValue(true);
+    fireEvent(window, new Event('online'));
+    await screen.findByRole('switch', { name: 'Let agents set my status' });
+    fireEvent.click(audience());
+    expect(other().matches(':checked')).toBe(false);
+    expect(automatic().hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save audience' }));
+    await waitFor(() => expect(automatic().hasAttribute('disabled')).toBe(false));
+    fireEvent.click(automatic());
+    await waitFor(() => expect(automatic().getAttribute('aria-checked')).toBe('true'));
+    expect(writes.slice(1)).toEqual([
+      { action: 'configure', revision: 5, automatic: false, audience: ['choice'] },
+      { action: 'configure', revision: 6, automatic: true, audience: ['choice'] },
+    ]);
+  } finally {
+    online.mockRestore();
+  }
+});
+
 it.each([
   { language: 'en', cleared: false, action: 'Edit', undo: 'Undo' },
   { language: 'de', cleared: true, action: 'Status setzen', undo: 'Rückgängig' },
