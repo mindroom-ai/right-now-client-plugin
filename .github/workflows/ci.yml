@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Test and build against MindRoom Chat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mindroom-ai/mindroom-chat
+          ref: b54ab60b9dd2eb3823762ac1e183e9b93ffd0476
+          path: .mindroom-chat
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install Chat dependencies
+        working-directory: .mindroom-chat
+        run: npm ci
+      - name: Install plugin dependencies
+        run: npm ci
+      - name: Unit tests
+        working-directory: .mindroom-chat
+        env:
+          MINDROOM_CLIENT_PLUGINS: ${{ github.workspace }}
+          MINDROOM_CLIENT_PLUGIN_TESTS_ONLY: '1'
+        run: npx vitest run
+      - name: Type checking
+        if: ${{ !cancelled() }}
+        run: |
+          npm run typecheck
+          npm run strict
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: npm run lint
+      - name: Formatting
+        if: ${{ !cancelled() }}
+        run: >-
+          .mindroom-chat/node_modules/.bin/prettier --check
+          src e2e README.md package.json package-lock.json tsconfig.json tsconfig.strict.json
+          eslint.config.mjs .github/workflows/ci.yml
+      - name: License check
+        if: ${{ !cancelled() }}
+        working-directory: .mindroom-chat
+        env:
+          MINDROOM_CLIENT_PLUGINS: ${{ github.workspace }}
+        run: npm run check:licenses
+      - name: Production build
+        working-directory: .mindroom-chat
+        env:
+          MINDROOM_CLIENT_PLUGINS: ${{ github.workspace }}
+        run: npm run build

@@ -1,0 +1,3 @@
+{
+  "extends": ["./.mindroom-chat/tsconfig.plugin.strict.json", "./tsconfig.json"]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "right-now-client-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Manage a temporary status for your MindRoom agents from MindRoom Chat.",
+  "license": "MIT",
+  "type": "module",
+  "mindroomClientPlugin": {
+    "id": "right-now",
+    "name": "Right now",
+    "apiVersion": 92,
+    "entry": "./src/plugin.tsx",
+    "defaultEnabled": false
+  },
+  "scripts": {
+    "typecheck": ".mindroom-chat/node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "strict": ".mindroom-chat/node_modules/.bin/tsc --noEmit -p tsconfig.strict.json",
+    "lint": ".mindroom-chat/node_modules/.bin/eslint src e2e"
+  },
+  "dependencies": {
+    "@vanilla-extract/css": "1.21.3"
+  },
+  "peerDependencies": {
+    "folds": "*",
+    "matrix-js-sdk": "*",
+    "react": "*",
+    "react-dom": "*",
+    "react-i18next": "*",
+    "react-router-dom": "*"
+  }
+}
