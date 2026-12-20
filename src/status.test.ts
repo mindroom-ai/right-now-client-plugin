@@ -24,6 +24,15 @@ const deferred = <T>() => {
 
 const response = (state: StatusState, status = 200) =>
   new Response(JSON.stringify(state), { status });
+// A fetch that has returned headers but has not finished reading the body.
+const stalledBody = (signal?: AbortSignal | null) =>
+  new Response(
+    new ReadableStream({
+      start(stream) {
+        signal?.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+      },
+    })
+  );
 const stops: (() => void)[] = [];
 const start = (send: (path: string, init?: RequestInit) => Promise<Response>) => {
   const controller = createStatusController({ send }, () => true);
@@ -31,7 +40,15 @@ const start = (send: (path: string, init?: RequestInit) => Promise<Response>) =>
   return controller;
 };
 
-beforeEach(() => vi.useFakeTimers({ now: instant }));
+beforeEach(() => {
+  vi.useFakeTimers({ now: instant });
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+  return () => {
+    if (descriptor) Object.defineProperty(AbortSignal, 'any', descriptor);
+    else Reflect.deleteProperty(AbortSignal, 'any');
+  };
+});
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
   vi.useRealTimers();
@@ -40,7 +57,7 @@ afterEach(() => {
 
 const tick = () => vi.advanceTimersByTimeAsync(0);
 
-describe('the signed-in status subscription', () => {
+describe('the signed-in status subscription without AbortSignal.any', () => {
   it('cannot publish a previous account’s late response after switching accounts', async () => {
     const previous = deferred<Response>();
     const oldAccount = start(() => previous.result);
@@ -96,6 +113,60 @@ describe('the signed-in status subscription', () => {
     write.resolve(response({ ...note('Acknowledged', 2), serverNow: Date.now() }));
     expect(await completion).toBe('saved');
     expect(controller.getSnapshot().state?.status?.text).toBe('Acknowledged');
+  });
+
+  it('withdraws verification when an edit body times out and allows a new edit after refresh', async () => {
+    const send = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(async () =>
+      response(note('Original'))
+    );
+    const controller = start(send);
+    await tick();
+    send.mockImplementationOnce(async (_, init) => stalledBody(init?.signal));
+    const edit = controller.change(1, { action: 'clear' });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(controller.getSnapshot().busy).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await edit).toBe('unverified');
+    expect(controller.getSnapshot().busy).toBe(false);
+    expect(controller.getSnapshot().state).toBeUndefined();
+
+    await controller.refresh();
+    send.mockResolvedValueOnce(response(note('Updated', 2)));
+    expect(await controller.change(1, { action: 'set', text: 'Updated' })).toBe('saved');
+  });
+
+  it('cancels a presentation body without withdrawing verified state', async () => {
+    const target = {
+      roomId: '!room:example.org',
+      threadId: null,
+      eventId: '$event',
+      senderId: '@helper:example.org',
+    };
+    const send = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(async () =>
+      response({ ...note('Available'), presentations: [target] })
+    );
+    const controller = start(send);
+    await tick();
+    const { state } = controller.getSnapshot();
+    if (!state) throw new Error('Expected verified status');
+    const caller = new AbortController();
+    const presentation = { text: 'Confirmed', showReceipt: true };
+    send.mockResolvedValueOnce(Response.json({ ...presentation, effectiveEventId: '$edit' }));
+    expect(await controller.presentation(state, target, '$edit', undefined, caller.signal)).toEqual(
+      presentation
+    );
+    const finishedSignal = send.mock.lastCall?.[1]?.signal;
+
+    let body: Response | undefined;
+    send.mockImplementationOnce(async (_, init) => (body = stalledBody(init?.signal)));
+    const pending = controller.presentation(state, target, '$edit', undefined, caller.signal);
+    await tick();
+    expect(body?.bodyUsed).toBe(true);
+    caller.abort();
+    expect(await pending).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(finishedSignal?.aborted).toBe(false);
+    expect(controller.getSnapshot().state).toBe(state);
   });
 
   it('shows what another device saved without replaying the losing edit', async () => {

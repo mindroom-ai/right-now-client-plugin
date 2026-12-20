@@ -196,16 +196,44 @@ export function createStatusController(
     publish({ state, busy: false, generation });
     return true;
   }
-  const send = (route: string, signal: AbortSignal, body?: object) =>
-    server.send(`${ROOT}/${route}`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]),
-      cache: 'no-store',
-      ...(body && {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-    });
+  async function send(
+    route: 'state' | 'change' | 'presentation',
+    signal: AbortSignal,
+    body?: object
+  ) {
+    // Keep caller cancellation distinct from the deadline, including while reading JSON.
+    signal.throwIfAborted();
+    const request = new AbortController();
+    const cancel = () => request.abort(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(
+      () => request.abort(new DOMException('Status request timed out.', 'TimeoutError')),
+      REQUEST_MS
+    );
+    try {
+      const response = await server.send(`${ROOT}/${route}`, {
+        signal: request.signal,
+        cache: 'no-store',
+        ...(body && {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      });
+      request.signal.throwIfAborted();
+      let value: unknown;
+      if (response.ok || (route === 'change' && response.status === 409)) {
+        value = await response.json();
+        request.signal.throwIfAborted();
+      } else {
+        void response.body?.cancel().catch(() => undefined);
+      }
+      return { status: response.status, value };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+    }
+  }
 
   function pollEvery(delay: number) {
     clearInterval(poll);
@@ -220,12 +248,11 @@ export function createStatusController(
     const start = clock();
     pollEvery(POLL_MS);
     try {
-      const response = await send('state', request.signal);
-      const state: unknown = response.ok ? await response.json() : undefined;
+      const { status, value } = await send('state', request.signal);
       if (!request.signal.aborted && usable()) {
         // A server without the plugin can be rechecked without probing it every eight seconds.
-        if (response.status === 404) pollEvery(MISSING_ROUTE_POLL_MS);
-        accept(state, start);
+        if (status === 404) pollEvery(MISSING_ROUTE_POLL_MS);
+        accept(value, start);
       }
     } catch {
       if (!request.signal.aborted) forget();
@@ -243,15 +270,13 @@ export function createStatusController(
     const start = clock();
     publish({ ...current, busy: true });
     try {
-      const response = await send('change', request.signal, { ...mutation, revision });
-      const state: unknown =
-        response.ok || response.status === 409 ? await response.json() : undefined;
+      const { status, value } = await send('change', request.signal, { ...mutation, revision });
       if (request.signal.aborted || !usable()) return 'unverified';
-      if (response.status === 422 && getSnapshot().state === current.state) {
+      if (status === 422 && getSnapshot().state === current.state) {
         publish({ ...current, busy: false });
         return 'rejected';
       }
-      return accept(state, start) ? (response.status === 409 ? 'conflict' : 'saved') : 'unverified';
+      return accept(value, start) ? (status === 409 ? 'conflict' : 'saved') : 'unverified';
     } catch {
       if (!request.signal.aborted) forget();
       return 'unverified';
@@ -271,13 +296,12 @@ export function createStatusController(
     if (signal.aborted || getSnapshot().state !== state || !matchesPresentation(state, event))
       return undefined;
     try {
-      const response = await send('presentation', signal, {
+      const { value } = await send('presentation', signal, {
         revision: state.revision,
         ...event,
         effectiveEventId,
         revisionProof,
       });
-      const value: unknown = response.ok ? await response.json() : undefined;
       if (
         !signal.aborted &&
         getSnapshot().state === state &&
