@@ -36,6 +36,14 @@ export const styles = {
     border: `1px solid color-mix(in srgb, ${color.Success.OnContainer} 23%, transparent)`,
   }),
   receipt: style({ maxInlineSize: '27rem', marginBlock: '0.5rem' }),
+  receiptMount: style({ display: 'contents' }),
+  // Observe the insertion point, not a box whose size changes with ownership.
+  receiptAnchor: style({
+    position: 'absolute',
+    inlineSize: '1px',
+    blockSize: '1px',
+    pointerEvents: 'none',
+  }),
   headline: style({ ...row, justifyContent: 'space-between' }),
   title: style({ ...row, ...green, fontWeight: 650 }),
   actions: style({ ...row, marginBlockStart: '0.125rem', gap: '0.25rem' }),

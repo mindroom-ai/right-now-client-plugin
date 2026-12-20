@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useLocation } from 'react-router-dom';
 import type { MessageDecorationProps } from '@mindroom/client-sdk/core';
 import { ActionDialog, Button } from '@mindroom/client-sdk/ui';
-import { useAccountStatus } from './account';
+import { useAccountStatus, type ReceiptOwnerStore } from './account';
 import { newDraft, useDraft, type DraftStore } from './draft';
 import { DraftEditor } from './editor';
 import { deviceZone } from './time';
@@ -27,6 +36,7 @@ type LiveReceiptProps = {
   state: StatusState;
   controller: StatusController;
   drafts: DraftStore;
+  receiptOwner: ReceiptOwnerStore;
   latest: boolean;
   busy: boolean;
   change: (mutation: Change) => void;
@@ -101,6 +111,7 @@ function LiveReceipt({
   state,
   controller,
   drafts,
+  receiptOwner,
   latest,
   busy,
   undo,
@@ -110,10 +121,59 @@ function LiveReceipt({
   const t = useStrings();
   const locale = useLocale();
   const { status } = state;
+  const [id] = useState(() => Symbol());
+  const owner = useSyncExternalStore(receiptOwner.subscribe, receiptOwner.get);
+  const owns = owner?.id === id;
+  const anchor = useRef<HTMLSpanElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver !== 'function');
+  const [focusVersion, focusChanged] = useReducer((version: number) => version + 1, 0);
   const [editing, setEditing] = useState(false);
   const dismiss = useCallback(() => setEditing(false), []);
+  useLayoutEffect(() => {
+    const node = anchor.current;
+    if (!node || typeof IntersectionObserver !== 'function') return undefined;
+    let active = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (active && entry) setVisible(entry.isIntersecting);
+    });
+    observer.observe(node);
+    return () => {
+      active = false;
+      observer.disconnect();
+      setVisible(false);
+    };
+  }, []);
   // Activity disconnects layout effects but retains the row state; only retain the draft.
-  useLayoutEffect(() => dismiss, [dismiss]);
+  useLayoutEffect(
+    () => () => {
+      if (receiptOwner.get()?.id === id) receiptOwner.set(undefined);
+      dismiss();
+    },
+    [dismiss, id, receiptOwner]
+  );
+  useLayoutEffect(() => {
+    const current = receiptOwner.get();
+    // Keep the incumbent until a visible copy claims it or its row disconnects.
+    if (current?.id !== id) {
+      if (visible && (!current || current.yielding)) receiptOwner.set({ id, yielding: false });
+    } else if (visible || editing || body.current?.contains(document.activeElement)) {
+      if (current.yielding) receiptOwner.set({ id, yielding: false });
+    } else if (!current.yielding) {
+      // Give the dialog's focus restoration a turn before allowing another copy to take over.
+      const settle = setTimeout(() => {
+        if (receiptOwner.get() === current && !body.current?.contains(document.activeElement))
+          receiptOwner.set({ id, yielding: true });
+      }, 0);
+      return () => clearTimeout(settle);
+    }
+    return undefined;
+  }, [editing, focusVersion, id, owner, receiptOwner, visible]);
+
+  const monitorFocus = () => {
+    if (owns && !visible && !editing) focusChanged();
+  };
+
   const edit = () => {
     if (drafts.get()) {
       report('draftExists');
@@ -124,50 +184,52 @@ function LiveReceipt({
     setEditing(true);
   };
   return (
-    <>
-      {latest ? (
-        <StatusCard
-          receipt
-          state={state}
-          now={controller.now()}
-          actions={
-            <StatusActions
-              state={state}
-              now={controller.now()}
-              busy={busy}
-              edit={edit}
-              change={change}
-              undo={undo}
-            />
-          }
-        />
-      ) : (
-        <div className={styles.collapsed}>
-          <Leaf />
-          <span>{t(status ? 'edited' : 'cleared')}</span>
-          {status && (
-            <>
-              <span>
-                {t('until', { time: formatTime(status.expiresAt, deviceZone(), locale, true) })}
-              </span>
-              <Button size="sm" fill="None" disabled={busy} onClick={edit}>
-                {t('edit')}
+    <div className={styles.receiptMount} ref={body} onFocus={monitorFocus} onBlur={monitorFocus}>
+      <span className={styles.receiptAnchor} ref={anchor} aria-hidden="true" />
+      {owns &&
+        (latest ? (
+          <StatusCard
+            receipt
+            state={state}
+            now={controller.now()}
+            actions={
+              <StatusActions
+                state={state}
+                now={controller.now()}
+                busy={busy}
+                edit={edit}
+                change={change}
+                undo={undo}
+              />
+            }
+          />
+        ) : (
+          <div className={styles.collapsed}>
+            <Leaf />
+            <span>{t(status ? 'edited' : 'cleared')}</span>
+            {status && (
+              <>
+                <span>
+                  {t('until', { time: formatTime(status.expiresAt, deviceZone(), locale, true) })}
+                </span>
+                <Button size="sm" fill="None" disabled={busy} onClick={edit}>
+                  {t('edit')}
+                </Button>
+              </>
+            )}
+            {undo && (
+              <Button
+                size="sm"
+                fill="None"
+                disabled={busy}
+                onClick={() => change({ action: 'undo' })}
+              >
+                {t('undo')}
               </Button>
-            </>
-          )}
-          {undo && (
-            <Button
-              size="sm"
-              fill="None"
-              disabled={busy}
-              onClick={() => change({ action: 'undo' })}
-            >
-              {t('undo')}
-            </Button>
-          )}
-        </div>
-      )}
-      {editing && (
+            )}
+          </div>
+        ))}
+      {owns && editing && (
         <ReceiptEditor
           controller={controller}
           drafts={drafts}
@@ -176,7 +238,7 @@ function LiveReceipt({
           report={report}
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -232,6 +294,7 @@ function ReceiptRow({
   view,
   controller,
   drafts,
+  receiptOwner,
   latest,
   children,
   canReplaceWholeAnswer,
@@ -242,6 +305,7 @@ function ReceiptRow({
   view: StatusSnapshot;
   controller: StatusController;
   drafts: DraftStore;
+  receiptOwner: ReceiptOwnerStore;
   latest: boolean;
   children: ReactNode;
   canReplaceWholeAnswer: boolean;
@@ -267,6 +331,7 @@ function ReceiptRow({
           latest={latest}
           busy={view.busy}
           drafts={drafts}
+          receiptOwner={receiptOwner}
           report={setResult}
           change={(mutation) => {
             setResult(undefined);
@@ -325,6 +390,7 @@ export function DecorateReply(props: MessageDecorationProps) {
       view={view}
       controller={account.controller}
       drafts={account.drafts}
+      receiptOwner={account.receiptOwner}
       latest={conversation.isLatestInConversation}
     >
       {children}

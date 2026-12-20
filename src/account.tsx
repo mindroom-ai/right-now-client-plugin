@@ -33,6 +33,11 @@ import { Feedback, Leaf, StatusActions, StatusCard, useStrings } from './status-
 import { styles } from './styles.css';
 import { deviceZone } from './time';
 
+// Each verified account state names at most one receipt event, even if its row is shown twice.
+export type ReceiptOwnerStore = ReturnType<
+  typeof createValueStore<{ id: symbol; yielding: boolean }>
+>;
+
 type LiveAccount = {
   client: MatrixClient;
   userId: string;
@@ -40,6 +45,7 @@ type LiveAccount = {
   origin: string;
   controller: StatusController;
   drafts: DraftStore;
+  receiptOwner: ReceiptOwnerStore;
 };
 
 // The host mounts accountSlot exactly once for the current signed-in account. The rail, menu and
@@ -88,6 +94,7 @@ export function AccountRuntime() {
       origin: server.origin,
       controller,
       drafts: createDraftStore(),
+      receiptOwner: createValueStore(),
     };
     const stop = controller.start();
     accounts.set(mounted);

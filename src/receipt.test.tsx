@@ -641,3 +641,130 @@ it('keeps the original room-level proof when the answer becomes a thread root, n
     { revision: 4, roomId, eventId, threadId: null, senderId, effectiveEventId: eventId },
   ]);
 });
+
+const roomReceipt = () => ({
+  ...savedReply(),
+  receipt: { roomId, eventId, threadId: null, canUndo: true },
+});
+const verifiedAnswer = () =>
+  Response.json({ text: 'Verified answer', showReceipt: true, effectiveEventId: eventId });
+
+it('gives a kept room reply and its thread root one receipt without sharing their proofs', async () => {
+  const stored = roomReceipt();
+  let checks = 0;
+  let verifySide: (() => void) | undefined;
+  transport.send.mockImplementation(async (path: string) => {
+    if (path.endsWith('/state')) return Response.json(stored);
+    if (++checks === 2)
+      return new Promise<Response>((resolve) => {
+        verifySide = () => resolve(verifiedAnswer());
+      });
+    return verifiedAnswer();
+  });
+  const tree = (mode: 'visible' | 'hidden', side = true, showMenu = false) => (
+    <MemoryRouter>
+      <AccountRuntime />
+      <Activity mode={mode}>
+        <section aria-label="Room">{row(null, true, 'Native room answer')}</section>
+      </Activity>
+      {side && <section aria-label="Thread">{row(eventId, false, 'Native thread answer')}</section>}
+      {showMenu && menu()}
+    </MemoryRouter>
+  );
+  const view = await renderPluginComponent(tree('visible', false), {
+    id: 'right-now',
+    plugin,
+    client,
+  });
+  const room = within(screen.getByRole('region', { name: 'Room' }));
+  const edit = await room.findByRole('button', { name: 'Edit' });
+  view.rerender(tree('visible'));
+  const side = within(screen.getByRole('region', { name: 'Thread' }));
+  expect(side.getByText('Native thread answer')).toBeTruthy();
+  expect(side.queryByRole('button', { name: 'Edit' })).toBeNull();
+  await waitFor(() => expect(verifySide).toBeDefined());
+  await act(async () => verifySide?.());
+  expect(room.getByText('Verified answer')).toBeTruthy();
+  expect(side.getByText('Verified answer')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Edit' })).toEqual([edit]);
+
+  fireEvent.click(edit);
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Keep this draft' } });
+  view.rerender(tree('hidden'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(await side.findByText('Status updated')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Edit' })).toEqual([
+    side.getByRole('button', { name: 'Edit' }),
+  ]);
+  view.rerender(tree('visible'));
+  expect(room.getByText('Verified answer')).toBeTruthy();
+  expect(room.queryByRole('button', { name: 'Edit' })).toBeNull();
+  view.rerender(tree('visible', false));
+  expect(await room.findByRole('button', { name: 'Edit' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  view.rerender(tree('visible', false, true));
+  fireEvent.click(screen.getByRole('button', { name: 'Resume status draft' }));
+  expect(screen.getByDisplayValue('Keep this draft')).toBeTruthy();
+});
+
+it('hands off an offscreen receipt only after its editor and restored focus leave', async () => {
+  const observed = new Map<Element, (visible: boolean) => void>();
+  vi.stubGlobal(
+    'IntersectionObserver',
+    function (notify: (entries: { isIntersecting: boolean }[]) => void) {
+      let observedNode: Element | undefined;
+      return {
+        observe(node: Element) {
+          observedNode = node;
+          observed.set(node, (visible) => notify([{ isIntersecting: visible }]));
+        },
+        disconnect() {
+          if (observedNode) observed.delete(observedNode);
+        },
+      };
+    }
+  );
+  const visibility = (pane: HTMLElement, visible: boolean) => {
+    const observation = [...observed].find(([node]) => pane.contains(node));
+    if (!observation) throw new Error('Expected a proven receipt in the pane');
+    act(() => observation[1](visible));
+  };
+  try {
+    const stored = roomReceipt();
+    transport.send.mockImplementation(async (path: string) =>
+      path.endsWith('/state') ? Response.json(stored) : verifiedAnswer()
+    );
+    await render(
+      <>
+        <a href="https://example.org">Other control</a>
+        <section aria-label="Room">{row(null)}</section>
+        <section aria-label="Thread">{row(eventId, false)}</section>
+      </>
+    );
+    await waitFor(() => expect(screen.getAllByText('Verified answer')).toHaveLength(2));
+    const room = screen.getByRole('region', { name: 'Room' });
+    const side = screen.getByRole('region', { name: 'Thread' });
+    visibility(room, true);
+    visibility(side, true);
+    const edit = within(room).getByRole('button', { name: 'Edit' });
+    act(() => edit.focus());
+    fireEvent.click(edit);
+    const dialog = screen.getByRole('dialog', { name: 'Edit status' });
+    const input = within(dialog).getByRole('textbox');
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    visibility(room, false);
+    expect(document.activeElement).toBe(input);
+    expect(within(side).queryByRole('button', { name: 'Edit' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+    expect(within(side).queryByRole('button', { name: 'Edit' })).toBeNull();
+    act(() => screen.getByRole('link', { name: 'Other control' }).focus());
+    expect(await within(side).findByText('Status updated')).toBeTruthy();
+    visibility(room, true);
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toEqual([
+      within(side).getByRole('button', { name: 'Edit' }),
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
