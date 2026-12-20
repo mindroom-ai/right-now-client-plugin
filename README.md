@@ -28,7 +28,21 @@ For a custom macOS desktop build, use `npm run build:desktop` with the same vari
 For iOS, use `npm run build:ios` with the variable still set, then follow the [Chat iOS build instructions](https://github.com/mindroom-ai/mindroom-chat/blob/b54ab60b9dd2eb3823762ac1e183e9b93ffd0476/docs/development.md#native-shells) to sync and build the bundled app.
 The plugin cannot be added to an already installed desktop or iOS app.
 
-In Chat's `config.json`, set `mindroom.computers.apiUrl` to the MindRoom server origin (for example, `https://mindroom.example.org`) and include your Matrix homeserver URL in `homeserverList`.
+Merge these fields into Chat's existing `config.json`, keeping unrelated settings, and set `mindroom.computers.apiUrl` to your MindRoom server's HTTPS origin.
+Replace the entire default `homeserverList` with absolute Matrix client base URLs for trusted homeservers, not bare domains.
+Every entry must be valid, and one must exactly match the signed-in account's Matrix client base URL apart from a trailing slash.
+
+```json
+{
+  "homeserverList": ["https://matrix.example.org"],
+  "mindroom": {
+    "computers": {
+      "apiUrl": "https://mindroom.example.org"
+    }
+  }
+}
+```
+
 Chat uses that configured server for the signed-in account, not a server discovered in a room.
 
 ## Opt in and use
@@ -37,7 +51,8 @@ Right now starts off for every account; turn it on under **Settings → Plugins*
 Open the account menu to set, edit, extend, or clear a status.
 Use **Audience and models** to select destinations in verified private chats, and separately turn on **Let agents set my status** if you want those agents to set it when it is empty.
 Enabling the client plugin does not consent to either of those permissions.
-If Chat cannot verify the server state, use **Check again** after checking the server setup.
+Without an eligible route for the signed-in account, the plugin shows no account controls and makes no status requests, even when enabled in Settings.
+If an eligible route is configured but Chat cannot verify the server state, use **Check again** after checking the server setup.
 
 Select only agents and model providers you trust: the status may be sent to the selected models, and normal model usage charges may apply.
 Do not put sensitive information in the status.
