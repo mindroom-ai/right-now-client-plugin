@@ -5,7 +5,7 @@ For example, set “Start with one example” until tonight, or ask a permitted 
 
 ## Install and configure
 
-Install the companion [Right now server plugin](https://github.com/mindroom-ai/right-now-plugin) on your MindRoom server first.
+Install the companion [Right now server plugin](https://github.com/mindroom-ai/right-now) on your MindRoom server first.
 The client plugin requires a custom [MindRoom Chat](https://github.com/mindroom-ai/mindroom-chat) build with client SDK 92 or later.
 The instructions use the Chat source revision tested in CI; they do not assume a compatible release of Chat or the server is available.
 
